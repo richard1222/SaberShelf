@@ -32,32 +32,24 @@
 #define CACHE_PATH ASSETS "library.txt"
 #define STATE_PATH ASSETS "state.txt"
 
-/* v1.01 Wii Menu reskin palette: soft light gray/white with the
- * Wii's blue-gray tint, white channel tiles, Wii blue accents and
- * dark gray text (readable on the light background). */
-#define COL_BG        0xe9eff4
-#define COL_PANEL     0xffffff
-#define COL_PANEL2    0xf2f5f8
-#define COL_EDGE      0xa7b4c0
-#define COL_BTN       0xffffff
-#define COL_TEXT      0x2e3a46
-#define COL_DIM       0x5d6d7d
-#define COL_FAINT     0x93a3b1
-#define COL_ACCENT    0x2f7fc4
-#define COL_ON_ACCENT 0xffffff
-#define COL_BAD       0xd23c2a
-#define COL_GOOD      0x1e8a4c
-#define COL_WII_BLUE  0x3d8fd1
-#define COL_WII_DARK  0x2b6cb0
-#define COL_WII_PALE  0x79bcec
-#define COL_GLOW_A    0xcfe8fa
-#define COL_GLOW_B    0x8ec9f2
-#define COL_SHADOW    0xb4c1cc
-#define COL_FRAME     0xc3cedb
-#define COL_BADGE_BG  0xe8eef4
-#define COL_PLACEHOLD 0xe6ebf0
-#define COL_BAR_TOP   0xf7fafc
-#define COL_BAR_BOT   0xdbe4ec
+/* v1.02 PS2 Browser reskin palette: the deep blue void - near-black
+ * blue at the edges, electric blue toward the center - with pale
+ * glowing text and a cyan-white selection aura, like the PS2's
+ * Browser / System Configuration screens. */
+#define COL_VOID_EDGE 0x02040e
+#define COL_VOID_MID  0x0a1e42
+#define COL_VOID_CORE 0x1d3f7e
+#define COL_TEXT      0xdfe9f7
+#define COL_BRIGHT    0xffffff
+#define COL_DIM       0x8fa5c4
+#define COL_FAINT     0x5b7296
+#define COL_ACCENT    0x7fd0ff
+#define COL_SHADOW    0x02040c
+#define COL_GLOWTXT   0x2a4a7a
+#define COL_BAD       0xff7a6b
+#define COL_GOOD      0x7fe8a8
+#define COL_BAND      0x14335e
+#define COL_BAND2     0x1b4479
 
 static FILE *g_log;
 
@@ -258,15 +250,21 @@ static int wrap_text(const char *text, int width, char lines[][96], int max_line
 
 /* ---------------- drawing ---------------- */
 
-#define TILE_W 296
-#define TILE_H 168
-#define GRID_X 24
+/* v1.02 floating-icon grid: no tiles or frames - the cover itself
+ * floats over the void with its title beneath, PS2 Browser style.
+ * 4x3 page geometry (SS_COLS/SS_ROWS) is unchanged from v1.00. */
+#define ICON_W 224
+#define ICON_H 126
+#define GRID_X 32
 #define GRID_Y 100
-#define TILE_PITCH_X 308
-#define TILE_PITCH_Y 178
-#define BAR_Y 648
+/* v1.00 geometry restored: with the spinning PS2 removed there is
+ * nothing in the bottom-right corner to clear, so the grid uses the
+ * full width again (right edge 32 + 3*300 + 288 = 1220 < 1280). */
+#define CELL_W 288
+#define CELL_PITCH_X 300
+#define CELL_PITCH_Y 170
 
-/* ---- Wii-style drawing helpers (SDL software renderer) ---- */
+/* ---- PS2-style drawing helpers (SDL software renderer) ---- */
 
 static Uint32 lerp_rgb(Uint32 a, Uint32 b, float t) {
     int r = (int)(((a >> 16) & 255) + (((b >> 16) & 255) - ((a >> 16) & 255)) * t);
@@ -275,47 +273,150 @@ static Uint32 lerp_rgb(Uint32 a, Uint32 b, float t) {
     return (Uint32)((r << 16) | (g << 8) | bl);
 }
 
-/* Filled rounded rectangle built from ui_rect spans: one rect for
- * the middle band, per-row spans only inside the corner radius. */
-static void rounded_rect(SDL_Surface *s, int x, int y, int w, int h,
-                         int r, Uint32 rgb) {
-    int i;
-    if (w <= 0 || h <= 0) return;
-    if (r > w / 2) r = w / 2;
-    if (r > h / 2) r = h / 2;
-    if (r < 0) r = 0;
-    ui_rect(s, x, y + r, w, h - 2 * r, rgb);
-    for (i = 0; i < r; i++) {
-        /* row i from the top (and its mirror at the bottom): inset
-         * from the corner circle of radius r centered at (r, r) */
-        int dy = r - i;
-        int half = (int)(sqrtf((float)(r * r - (dy - 1) * (dy - 1))) + 0.5f);
-        int inset = r - half;
-        if (inset < 0) inset = 0;
-        ui_rect(s, x + inset, y + i, w - 2 * inset, 1, rgb);
-        ui_rect(s, x + inset, y + h - 1 - i, w - 2 * inset, 1, rgb);
+/* The void background is pre-rendered once into a surface, so a
+ * frame costs one full-screen blit. It is deliberately STATIC and
+ * smooth: a float-math radial falloff with faint, soft distant
+ * glow pillars - no speckle, no dither, nothing drifting over it.
+ * (The first v1.02 build baked 130 hard "mote" specks into this
+ * surface and drifted glow orbs across it; on Rich's TV that read
+ * as static and glitching. The backdrop is now identical every
+ * frame - only the selection aura and the clock ever change.) */
+static SDL_Surface *g_bg;
+static SDL_Surface *g_orb;
+
+static void build_orb(void) {
+    int x, y;
+    g_orb = SDL_CreateRGBSurfaceWithFormat(0, 96, 96, 32,
+                                           SDL_PIXELFORMAT_ARGB8888);
+    if (!g_orb) return;
+    if (SDL_LockSurface(g_orb) != 0) { SDL_FreeSurface(g_orb); g_orb = NULL; return; }
+    for (y = 0; y < 96; y++) {
+        for (x = 0; x < 96; x++) {
+            float dx = (x - 47.5f) / 47.5f, dy = (y - 47.5f) / 47.5f;
+            float r2 = dx * dx + dy * dy;
+            int a = 0;
+            if (r2 < 1.0f) {
+                float f = 1.0f - sqrtf(r2);
+                a = (int)(110.0f * f * f);
+            }
+            ((Uint32 *)((Uint8 *)g_orb->pixels + y * g_orb->pitch))[x] =
+                ((Uint32)a << 24) | (120 << 16) | (180 << 8) | 255;
+        }
     }
-    /* side strips between the corner bands */
-    ui_rect(s, x, y + r, r, h - 2 * r, rgb);
-    ui_rect(s, x + w - r, y + r, r, h - 2 * r, rgb);
+    SDL_UnlockSurface(g_orb);
+    SDL_SetSurfaceBlendMode(g_orb, SDL_BLENDMODE_BLEND);
 }
 
-/* Rounded frame: border color outside, fill inside. */
-static void rounded_frame(SDL_Surface *s, int x, int y, int w, int h,
-                          int r, int thick, Uint32 border, Uint32 fill) {
-    rounded_rect(s, x, y, w, h, r, border);
-    rounded_rect(s, x + thick, y + thick, w - 2 * thick, h - 2 * thick,
-                 r > thick ? r - thick : 1, fill);
+static void build_bg(SDL_Surface *screen) {
+    static const int pillar_x[4] = { 180, 430, 850, 1105 };
+    static const int pillar_w[4] = { 30, 18, 40, 22 };
+    static const float pillar_tint[3] = { 0x39 / 255.0f, 0x63 / 255.0f,
+                                          0x9f / 255.0f };
+    const float core[3] = { ((COL_VOID_CORE >> 16) & 255) / 255.0f,
+                            ((COL_VOID_CORE >> 8) & 255) / 255.0f,
+                            (COL_VOID_CORE & 255) / 255.0f };
+    const float mid[3] = { ((COL_VOID_MID >> 16) & 255) / 255.0f,
+                           ((COL_VOID_MID >> 8) & 255) / 255.0f,
+                           (COL_VOID_MID & 255) / 255.0f };
+    const float edge[3] = { ((COL_VOID_EDGE >> 16) & 255) / 255.0f,
+                            ((COL_VOID_EDGE >> 8) & 255) / 255.0f,
+                            (COL_VOID_EDGE & 255) / 255.0f };
+    int x, y, i, c;
+    g_bg = SDL_CreateRGBSurfaceWithFormat(0, screen->w, screen->h, 32,
+                                          SDL_PIXELFORMAT_ARGB8888);
+    if (!g_bg) return;
+    if (SDL_LockSurface(g_bg) != 0) { SDL_FreeSurface(g_bg); g_bg = NULL; return; }
+    for (y = 0; y < screen->h; y++) {
+        /* Pillar vertical falloff, smoothstepped so the glow has
+         * no crease where it peaks and no hard end where it fades. */
+        float vy = fabsf((y - 330.0f) / 380.0f);
+        float vf = 0.0f;
+        if (vy < 1.0f) {
+            float u = 1.0f - vy;
+            vf = u * u * (3.0f - 2.0f * u);
+        }
+        for (x = 0; x < screen->w; x++) {
+            float dx = (x - 620.0f) / 700.0f, dy = (y - 285.0f) / 700.0f;
+            float t = sqrtf(dx * dx + dy * dy);
+            float f[3];
+            Uint32 rgb;
+            if (t > 1.0f) t = 1.0f;
+            t = powf(t, 1.25f);
+            /* Two-segment falloff core -> mid -> edge, all in
+             * float and quantized once, round-to-nearest, at the
+             * end: the smoothest steps 8 bits per channel allow.
+             * No dither and no speckle are added on purpose. */
+            for (c = 0; c < 3; c++) {
+                if (t < 0.5f)
+                    f[c] = core[c] + (mid[c] - core[c]) * (t * 2.0f);
+                else
+                    f[c] = mid[c] + (edge[c] - mid[c]) * (t * 2.0f - 1.0f);
+            }
+            /* Distant light pillars: faint wide additive glows
+             * (peak lift is only ~9 blue levels - a whisper next
+             * to the first build's hard lerp toward pillar color). */
+            for (i = 0; i < 4; i++) {
+                float px = (x - pillar_x[i]) / ((float)pillar_w[i] * 1.6f);
+                float add = expf(-px * px) * vf * 0.055f;
+                for (c = 0; c < 3; c++)
+                    f[c] += pillar_tint[c] * add;
+            }
+            rgb = 0;
+            for (c = 0; c < 3; c++) {
+                int v = (int)(f[c] * 255.0f + 0.5f);
+                if (v < 0) v = 0;
+                if (v > 255) v = 255;
+                rgb = (rgb << 8) | (Uint32)v;
+            }
+            ((Uint32 *)((Uint8 *)g_bg->pixels + y * g_bg->pitch))[x] =
+                0xff000000u | rgb;
+        }
+    }
+    SDL_UnlockSurface(g_bg);
+    build_orb();
 }
 
-/* The Wii Menu background: soft vertical gradient, near-white at
- * the top easing into the blue-gray tint at the bottom. Drawn in
- * bands so a frame is ~90 fills, not 720. */
 static void draw_bg(SDL_Surface *s) {
-    int y;
-    for (y = 0; y < 720; y += 8) {
-        float t = (float)y / 720.0f;
-        ui_rect(s, 0, y, 1280, 8, lerp_rgb(0xf8fafc, 0xdde5ec, t));
+    if (g_bg) {
+        SDL_BlitSurface(g_bg, NULL, s, NULL);
+    } else {
+        ui_rect(s, 0, 0, 1280, 720, COL_VOID_EDGE);
+    }
+}
+
+/* Pale glowing text, PS2 style: a soft blue halo pass under a dark
+ * drop shadow, then the face color. Glyphs are cached in ui.c, so
+ * the extra passes are cheap. */
+static void text_glow(SDL_Surface *s, int x, int y, int size,
+                      Uint32 rgb, const char *text, int glow) {
+    if (glow) {
+        ui_text(s, x - 1, y, size, COL_GLOWTXT, text);
+        ui_text(s, x + 1, y, size, COL_GLOWTXT, text);
+        ui_text(s, x, y - 1, size, COL_GLOWTXT, text);
+        ui_text(s, x, y + 1, size, COL_GLOWTXT, text);
+    }
+    ui_text(s, x, y + 2, size, COL_SHADOW, text);
+    ui_text(s, x, y, size, rgb, text);
+}
+
+/* Rough advance estimate for centering (the codebase's ui_text has
+ * no metrics call; ~0.46em average matches its other alignments). */
+static int text_est_w(const char *text, int size) {
+    return (int)strlen(text) * size * 46 / 100;
+}
+
+static void text_centered(SDL_Surface *s, int cx, int y, int size,
+                          Uint32 rgb, const char *text, int glow) {
+    text_glow(s, cx - text_est_w(text, size) / 2, y, size, rgb, text, glow);
+}
+
+/* Filled disc from horizontal spans (for placeholders / glow). */
+static void disc(SDL_Surface *s, int cx, int cy, int r, Uint32 rgb) {
+    int i;
+    if (r <= 0) return;
+    for (i = -r; i <= r; i++) {
+        int half = (int)(sqrtf((float)(r * r - i * i)) + 0.5f);
+        ui_rect(s, cx - half, cy + i, 2 * half, 1, rgb);
     }
 }
 
@@ -331,155 +432,142 @@ static void clock_strings(char *tb, size_t tsz, char *db, size_t dsz) {
     strftime(db, dsz, "%a %m/%d", tmv);
 }
 
-/* Wii Menu bottom strip, shared by grid and detail: light band,
- * "SaberShelf" pill on the left like the Wii Menu button, control
- * hints in the middle, page text, and the clock on the right. */
-static void draw_bottom_bar(SDL_Surface *s, const char *hints,
-                            const char *page_text) {
-    char tb[32], db[32];
-    int y;
-    for (y = BAR_Y; y < 720; y += 8) {
-        float t = (float)(y - BAR_Y) / (720.0f - BAR_Y);
-        ui_rect(s, 0, y, 1280, 8, lerp_rgb(COL_BAR_TOP, COL_BAR_BOT, t));
-    }
-    ui_rect(s, 0, BAR_Y, 1280, 2, 0xb9c8d6);
-    ui_rect(s, 0, BAR_Y + 2, 1280, 1, 0xeaf3fa);
-    /* left pill */
-    rounded_frame(s, 24, BAR_Y + 12, 168, 48, 24, 2, COL_EDGE, COL_PANEL);
-    ui_text(s, 52, BAR_Y + 25, 18, COL_TEXT, "SaberShelf");
-    if (hints) ui_text(s, 216, BAR_Y + 27, 18, COL_DIM, hints);
+/* PS2-style bottom prompt line, shared by grid and detail: pale
+ * button prompts along the bottom edge of the void ("X Enter /
+ * Triangle Back" is the PS2 browser's own idiom), page text to the
+ * right of the prompts. No bar, no boxes - the void runs to the
+ * edge of the screen. */
+#define PROMPT_Y 688
+
+static void draw_prompts(SDL_Surface *s, const char *hints,
+                         const char *page_text) {
+    if (hints) text_glow(s, 36, PROMPT_Y, 18, COL_DIM, hints, 0);
     if (page_text)
-        ui_text(s, 1002 - (int)strlen(page_text) * 7, BAR_Y + 27, 18,
-                COL_DIM, page_text);
-    /* clock block, right-aligned to x=1256 */
-    clock_strings(tb, sizeof(tb), db, sizeof(db));
-    if (tb[0]) {
-        ui_text(s, 1256 - (int)strlen(tb) * 11, BAR_Y + 24, 26, COL_TEXT, tb);
-        ui_text(s, 1256 - (int)strlen(db) * 7, BAR_Y + 6, 18, COL_DIM, db);
-    }
+        text_glow(s, 36 + text_est_w(hints ? hints : "", 18) + 36,
+                  PROMPT_Y, 18, COL_FAINT, page_text, 0);
 }
 
-/* Placeholder for art-less entries: light channel tile with a
- * deterministic "static" speckle (same pattern every frame - no
- * flicker or smearing) plus the system name. */
-static void speckle(SDL_Surface *s, int x, int y, int w, int h) {
-    int i;
-    for (i = 0; i < 220; i++) {
-        unsigned v = (unsigned)(x * 73856093) ^ (unsigned)(y * 19349663) ^
-                     (unsigned)(i * 83492791);
-        int px = (int)(v % (unsigned)(w - 4));
-        int py = (int)((v >> 9) % (unsigned)(h - 4));
-        ui_rect(s, x + px, y + py, 3, 3, (i & 1) ? 0xd7dee5 : 0xc9d3dc);
-    }
-}
-
-static void draw_placeholder(SDL_Surface *s, int x, int y, const SsEntry *e) {
+/* Placeholder for art-less entries, PS2 style: a glowing disc
+ * (the browser's save icons float the same way) with the system
+ * name under it. Deterministic - identical every frame. */
+static void draw_placeholder(SDL_Surface *s, int cx, int cy, int r,
+                             const SsEntry *e) {
     const char *sys = ss_system_name(e->system);
-    ui_rect(s, x, y, SS_COVER_W, SS_COVER_H, COL_PLACEHOLD);
-    speckle(s, x, y, SS_COVER_W, SS_COVER_H);
-    ui_text(s, x + SS_COVER_W / 2 - (int)strlen(sys) * 10, y + 34, 26,
-            COL_DIM, sys);
-    ui_text(s, x + SS_COVER_W / 2 - 40, y + 74, 18, COL_FAINT, "NO COVER");
+    disc(s, cx, cy, r + 7, 0x1d3a63);
+    disc(s, cx, cy, r, 0x10203c);
+    disc(s, cx, cy, r * 2 / 3, 0x0a1428);
+    disc(s, cx, cy, r / 6 + 2, 0x3d6ea8);
+    text_centered(s, cx, cy + r + 12, 18, COL_FAINT, sys, 0);
 }
 
-static void draw_tile(SDL_Surface *s, int slot, const SsEntry *e, int selected) {
+static void draw_icon(SDL_Surface *s, int slot, const SsEntry *e,
+                      int selected, Uint32 ticks) {
     int col = slot % SS_COLS, row = slot / SS_COLS;
-    int x = GRID_X + col * TILE_PITCH_X;
-    int y = GRID_Y + row * TILE_PITCH_Y;
+    int cell_x = GRID_X + col * CELL_PITCH_X;
+    int y = GRID_Y + row * CELL_PITCH_Y;
+    int cx = cell_x + CELL_W / 2;
+    int iw = selected ? ICON_W + 14 : ICON_W;
+    int ih = selected ? ICON_H + 8 : ICON_H;
+    int ix = cx - iw / 2;
+    int iy = y + (ICON_H - ih) / 2;
     char lines[3][96];
     int nl, i;
-    int cx = x + (TILE_W - SS_COVER_W) / 2;
-    int cy = y + 10;
     SDL_Surface *cover = NULL;
-    /* soft drop shadow */
-    rounded_rect(s, x + 3, y + 5, TILE_W, TILE_H, 16, COL_SHADOW);
-    if (selected) {
-        /* Wii hover: pale blue glow that gently pulses + blue frame */
-        Uint32 now = SDL_GetTicks();
-        float ph = (float)(now % 1400) / 1400.0f;
-        float tri = ph < 0.5f ? ph * 2.0f : 2.0f - 2.0f * ph;
-        int grow = 4 + (int)(tri * 3.0f);
-        rounded_rect(s, x - grow, y - grow, TILE_W + 2 * grow,
-                     TILE_H + 2 * grow, 18 + grow,
-                     lerp_rgb(COL_GLOW_A, COL_GLOW_B, tri));
-        rounded_frame(s, x - 2, y - 2, TILE_W + 4, TILE_H + 4, 17, 3,
-                      COL_WII_BLUE, COL_PANEL);
-    } else {
-        rounded_frame(s, x, y, TILE_W, TILE_H, 15, 2, COL_EDGE, COL_PANEL);
-    }
-    /* cover inside its own thin frame; covers.c letterboxes odd
-     * aspect ratios onto a light matte, so nothing distorts or
-     * bleeds outside this frame */
-    rounded_rect(s, cx - 2, cy - 2, SS_COVER_W + 4, SS_COVER_H + 4, 8,
-                 COL_FRAME);
     if (e->art[0]) cover = ss_cover_get(e->art);
+    if (selected && g_orb) {
+        /* the PS2 selection aura: a soft cyan glow that breathes */
+        float ph = (float)(ticks % 1600) / 1600.0f;
+        float tri = ph < 0.5f ? ph * 2.0f : 2.0f - 2.0f * ph;
+        SDL_Rect dst = { cx - 165, y - 28, 330, 200 };
+        SDL_SetSurfaceColorMod(g_orb, 255, 255, 255);
+        SDL_SetSurfaceAlphaMod(g_orb, (Uint8)(70 + (int)(45.0f * tri)));
+        SDL_BlitScaled(g_orb, NULL, s, &dst);
+        SDL_SetSurfaceAlphaMod(g_orb, 255);
+    }
+    /* soft contact shadow under the floating icon */
+    if (g_orb) {
+        SDL_Rect dst = { cx - 105, y + ICON_H - 8, 210, 30 };
+        SDL_SetSurfaceColorMod(g_orb, 0, 0, 0);
+        SDL_SetSurfaceAlphaMod(g_orb, 70);
+        SDL_BlitScaled(g_orb, NULL, s, &dst);
+        SDL_SetSurfaceColorMod(g_orb, 255, 255, 255);
+        SDL_SetSurfaceAlphaMod(g_orb, 255);
+    }
     if (cover) {
-        SDL_Rect dst = { cx, cy, SS_COVER_W, SS_COVER_H };
-        SDL_BlitSurface(cover, NULL, s, &dst);
+        SDL_Rect dst = { ix, iy, iw, ih };
+        SDL_BlitScaled(cover, NULL, s, &dst);
     } else {
-        draw_placeholder(s, cx, cy, e);
+        draw_placeholder(s, cx, y + ICON_H / 2 - 8, 34, e);
     }
-    /* system badge pill */
-    {
-        const char *sys = ss_system_name(e->system);
-        int bw = (int)strlen(sys) * 8 + 14;
-        rounded_rect(s, x + 8, y + 8, bw, 22, 8, COL_BADGE_BG);
-        ui_text(s, x + 15, y + 10, 18, COL_DIM, sys);
-    }
-    /* title, up to 2 wrapped lines, clipped to the tile width */
-    nl = wrap_text(e->title, 34, lines, 2);
+    /* system tag, understated, at the icon's lower-left (the
+     * placeholder disc already names its system, so skip it there) */
+    if (cover)
+        text_glow(s, cx - ICON_W / 2 + 2, y + ICON_H - 16, 18,
+                  selected ? COL_ACCENT : COL_FAINT,
+                  ss_system_name(e->system), 0);
+    /* title beneath the icon, centered, up to 2 wrapped lines;
+     * the wrap width keeps both lines inside the cell, clear of
+     * the row below (pitch 170 = icon 126 + 6 + 2*19) */
+    nl = wrap_text(e->title, 30, lines, 2);
     for (i = 0; i < nl; i++)
-        ui_text(s, x + 10, y + 128 + i * 19, 18,
-                selected ? COL_TEXT : COL_DIM, lines[i]);
+        text_centered(s, cx, y + ICON_H + 6 + i * 19, 18,
+                      selected ? COL_BRIGHT : COL_TEXT, lines[i],
+                      selected);
 }
 
 static void draw_grid(SDL_Surface *s) {
     char buf[128];
     char page_text[64];
+    char tb[32], db[32];
     int i, page, pages, start;
+    Uint32 ticks = SDL_GetTicks();
     draw_bg(s);
-    ui_text(s, 36, 14, 42, COL_TEXT, "SaberShelf");
+    text_glow(s, 36, 10, 42, COL_TEXT, "SaberShelf", 1);
     snprintf(buf, sizeof(buf), "by %s  -  v%s", SS_AUTHOR, SS_VERSION);
-    ui_text(s, 330, 26, 18, COL_DIM, buf);
-    snprintf(buf, sizeof(buf), "%d GAMES", g_count);
-    ui_text(s, 1210 - (int)strlen(buf) * 7, 22, 26, COL_TEXT, buf);
+    text_glow(s, 316, 24, 18, COL_DIM, buf, 0);
 
-    /* filter tabs as Wii-style rounded pills */
+    /* clock, top-right corner, PS2 system-config style */
+    clock_strings(tb, sizeof(tb), db, sizeof(db));
+    if (tb[0]) {
+        text_glow(s, 1244 - text_est_w(tb, 26), 12, 26, COL_TEXT, tb, 0);
+        text_glow(s, 1244 - text_est_w(db, 18), 42, 18, COL_DIM, db, 0);
+    }
+    snprintf(buf, sizeof(buf), "%d GAMES", g_count);
+    text_glow(s, 1244 - text_est_w(buf, 18), 64, 18, COL_FAINT, buf, 0);
+
+    /* filter row: plain glowing text, the active one bright -
+     * the PS2 menus are text, not buttons */
     for (i = 0; i < 6; i++) {
-        int x = 36 + i * 128;
+        int x = 36 + i * 104;
         int active = g_filter == g_filters[i];
-        if (active) {
-            rounded_rect(s, x, 58, 118, 30, 15, COL_WII_BLUE);
-            ui_text(s, x + 12, 64, 18, COL_ON_ACCENT, g_filter_names[i]);
-        } else {
-            rounded_frame(s, x, 58, 118, 30, 15, 2, COL_EDGE, COL_BTN);
-            ui_text(s, x + 12, 64, 18, COL_TEXT, g_filter_names[i]);
-        }
+        text_glow(s, x, 64, 18, active ? COL_BRIGHT : COL_DIM,
+                  g_filter_names[i], active);
     }
 
     if (g_map_count == 0) {
-        ui_text(s, 440, 320, 26, COL_TEXT, "No games in this view");
-        ui_text(s, 400, 360, 18, COL_DIM,
-                "Press Triangle to rescan the console");
+        text_centered(s, 640, 320, 26, COL_TEXT, "No games in this view", 1);
+        text_centered(s, 640, 360, 18, COL_DIM,
+                      "Press Triangle to rescan the console", 0);
     }
 
     page = ss_page_of(g_sel);
     pages = ss_page_count(g_map_count);
     start = page * ss_page_size();
     for (i = 0; i < ss_page_size() && start + i < g_map_count; i++)
-        draw_tile(s, i, &g_entries[g_map[start + i]], start + i == g_sel);
+        draw_icon(s, i, &g_entries[g_map[start + i]], start + i == g_sel,
+                  ticks);
 
     page_text[0] = 0;
     if (pages > 0) {
         snprintf(page_text, sizeof(page_text), "PAGE %d/%d  -  %d/%d",
                  page + 1, pages, g_sel + 1, g_map_count);
     }
-    draw_bottom_bar(s,
-                    "X: Details  L1/R1: Page  L2/R2: Filter  Triangle: Rescan",
-                    page_text);
+    draw_prompts(s,
+                 "X: Details   Triangle: Rescan   L1/R1: Page   L2/R2: Filter",
+                 page_text);
     if (g_exit_hold_since) {
-        ui_text(s, 470, 624, 18, COL_ACCENT,
-                "Keep holding START+SELECT to exit");
+        text_centered(s, 640, 648, 18, COL_ACCENT,
+                      "Keep holding START+SELECT to exit", 0);
     }
 }
 
@@ -497,84 +585,84 @@ static void draw_detail(SDL_Surface *s, const SsEntry *e) {
     int nl, i, y;
     int exists = g_detail_exists;
     SDL_Surface *cover = NULL;
+    Uint32 ticks = SDL_GetTicks();
     draw_bg(s);
-    /* Wii channel preview: one big white rounded panel */
-    rounded_rect(s, 44, 108, 1200, 504, 20, COL_SHADOW);
-    rounded_frame(s, 40, 104, 1200, 504, 20, 2, COL_EDGE, COL_PANEL);
 
-    nl = wrap_text(e->title, 52, lines, 2);
+    /* PS2 info screen: title glowing at the top, the art floating
+     * large on the void, details in pale text - no panel. */
+    nl = wrap_text(e->title, 44, lines, 2);
     for (i = 0; i < nl; i++)
-        ui_text(s, 72, 126 + i * 32, 26, COL_TEXT, lines[i]);
+        text_glow(s, 48, 30 + i * 46, 42, COL_BRIGHT, lines[i], 1);
 
-    /* big channel art, framed; placeholder matches the same box */
-    rounded_rect(s, 70, 198, SS_COVER_W * 2 + 4, SS_COVER_H * 2 + 4, 10,
-                 COL_FRAME);
+    if (g_orb) {
+        SDL_Rect dst = { 264 - 250, 300 - 165, 500, 330 };
+        SDL_SetSurfaceColorMod(g_orb, 255, 255, 255);
+        SDL_SetSurfaceAlphaMod(g_orb, 46);
+        SDL_BlitScaled(g_orb, NULL, s, &dst);
+        SDL_SetSurfaceAlphaMod(g_orb, 255);
+    }
     if (e->art[0]) cover = ss_cover_get(e->art);
     if (cover) {
-        SDL_Rect dst = { 72, 200, SS_COVER_W * 2, SS_COVER_H * 2 };
+        SDL_Rect dst = { 64, 188, SS_COVER_W * 2, SS_COVER_H * 2 };
         SDL_BlitScaled(cover, NULL, s, &dst);
     } else {
-        const char *sys = ss_system_name(e->system);
-        ui_rect(s, 72, 200, SS_COVER_W * 2, SS_COVER_H * 2, COL_PLACEHOLD);
-        speckle(s, 72, 200, SS_COVER_W * 2, SS_COVER_H * 2);
-        ui_text(s, 72 + SS_COVER_W - (int)strlen(sys) * 10, 268, 26,
-                COL_DIM, sys);
-        ui_text(s, 72 + SS_COVER_W - 40, 308, 18, COL_FAINT, "NO COVER");
+        draw_placeholder(s, 264, 292, 76, e);
     }
 
-    y = 200;
-    snprintf(buf, sizeof(buf), "SYSTEM   %s", ss_system_name(e->system));
-    ui_text(s, 520, y, 18, COL_TEXT, buf); y += 30;
-    snprintf(buf, sizeof(buf), "TYPE     %s", kind_name(e->kind));
-    ui_text(s, 520, y, 18, COL_TEXT, buf); y += 30;
+    y = 196;
+    text_glow(s, 520, y, 18, COL_DIM, "SYSTEM", 0);
+    text_glow(s, 640, y, 18, COL_TEXT, ss_system_name(e->system), 0); y += 30;
+    text_glow(s, 520, y, 18, COL_DIM, "TYPE", 0);
+    text_glow(s, 640, y, 18, COL_TEXT, kind_name(e->kind), 0); y += 30;
     if (e->id[0]) {
-        snprintf(buf, sizeof(buf), "TITLE ID %s", e->id);
-        ui_text(s, 520, y, 18, COL_TEXT, buf); y += 30;
+        text_glow(s, 520, y, 18, COL_DIM, "TITLE ID", 0);
+        text_glow(s, 640, y, 18, COL_TEXT, e->id, 0); y += 30;
     }
     if (e->kind == SS_KIND_INSTALLED) {
-        snprintf(buf, sizeof(buf), "EBOOT    %s",
-                 e->has_eboot ? "present" : "MISSING - data-only install");
-        ui_text(s, 520, y, 18, e->has_eboot ? COL_TEXT : COL_BAD, buf); y += 30;
+        text_glow(s, 520, y, 18, COL_DIM, "EBOOT", 0);
+        text_glow(s, 640, y, 18, e->has_eboot ? COL_TEXT : COL_BAD,
+                  e->has_eboot ? "present" : "MISSING - data-only install",
+                  0);
+        y += 30;
     }
     y += 6;
-    ui_text(s, 520, y, 18, COL_DIM, "PATH"); y += 24;
+    text_glow(s, 520, y, 18, COL_DIM, "PATH", 0); y += 24;
     nl = wrap_text(e->path, 62, lines, 4);
     for (i = 0; i < nl; i++) {
-        ui_text(s, 520, y, 18, COL_TEXT, lines[i]);
+        text_glow(s, 520, y, 18, COL_TEXT, lines[i], 0);
         y += 24;
     }
     y += 10;
     if (!exists) {
-        ui_text(s, 520, y, 18, COL_BAD,
-                "NOT FOUND ON DISK - the library changed; rescan with Triangle");
+        text_glow(s, 520, y, 18, COL_BAD,
+                  "NOT FOUND ON DISK - the library changed; rescan with Triangle",
+                  0);
     } else {
-        ui_text(s, 520, y, 18, COL_GOOD, "READY");
+        text_glow(s, 520, y, 18, COL_GOOD, "READY", 1);
     }
 
-    /* Wii-ish Start button affordance (X still does the launch) */
+    /* launch as a highlighted menu line, PS2 selection style:
+     * a deep blue band that breathes, bright text (X launches) */
     if (exists) {
-        rounded_rect(s, 523, 499, 234, 58, 29, COL_WII_DARK);
-        rounded_rect(s, 520, 496, 234, 58, 29, COL_WII_BLUE);
-        rounded_rect(s, 526, 501, 222, 24, 12, COL_WII_PALE);
-        ui_text(s, 520 + 117 - 30, 514, 26, COL_ON_ACCENT, "Start");
-        ui_text(s, 772, 516, 18, COL_DIM, "(X)");
+        float ph = (float)(ticks % 1600) / 1600.0f;
+        float tri = ph < 0.5f ? ph * 2.0f : 2.0f - 2.0f * ph;
+        ui_rect(s, 516, 496, 260, 38, lerp_rgb(COL_BAND, COL_BAND2, tri));
+        text_glow(s, 536, 503, 26, COL_BRIGHT, "Start", 1);
+        text_glow(s, 796, 507, 18, COL_DIM, "(X)", 0);
     }
 
     if (g_detail_msg[0]) {
-        ui_text(s, 72, 574, 18, g_detail_msg_bad ? COL_BAD : COL_GOOD,
-                g_detail_msg);
+        text_glow(s, 48, 624, 18, g_detail_msg_bad ? COL_BAD : COL_GOOD,
+                  g_detail_msg, 0);
     }
-    draw_bottom_bar(s, exists ? "X: Launch  O: Back" : "O: Back", NULL);
+    draw_prompts(s, exists ? "X: Launch   O: Back" : "O: Back", NULL);
 }
 
 static void draw_message(SDL_Surface *s, const char *big, const char *small) {
     draw_bg(s);
-    rounded_rect(s, 343, 268, 600, 168, 20, COL_SHADOW);
-    rounded_frame(s, 340, 264, 600, 168, 20, 2, COL_EDGE, COL_PANEL);
-    ui_text(s, 640 - (int)strlen(big) * 10, 306, 42, COL_TEXT, big);
+    text_centered(s, 640, 300, 42, COL_BRIGHT, big, 1);
     if (small)
-        ui_text(s, 640 - (int)strlen(small) * 7 / 2, 366, 18, COL_DIM, small);
-    rounded_rect(s, 590, 402, 100, 8, 4, COL_WII_BLUE);
+        text_centered(s, 640, 366, 18, COL_DIM, small, 0);
 }
 
 /* ---------------- launch ---------------- */
@@ -650,6 +738,7 @@ int main(int argc, char **argv) {
         display_close(); runtime_shutdown(); SDL_Quit();
         return 2;
     }
+    build_bg(screen);
     if (ui_font_open(ASSETS "fonts/NotoSans-Regular.ttf")) {
         ss_logf("font open failed");
         display_close(); runtime_shutdown(); SDL_Quit();
@@ -787,6 +876,8 @@ int main(int argc, char **argv) {
 
     save_state();
     ss_logf("exit");
+    if (g_bg) { SDL_FreeSurface(g_bg); g_bg = NULL; }
+    if (g_orb) { SDL_FreeSurface(g_orb); g_orb = NULL; }
     ss_covers_shutdown();
     ioPadEnd();
     ui_font_close();

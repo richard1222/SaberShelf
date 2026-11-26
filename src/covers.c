@@ -32,9 +32,11 @@ static SDL_Surface *surface_from_rgba(unsigned char *rgba, int w, int h) {
     scaled = SDL_CreateRGBSurfaceWithFormat(0, SS_COVER_W, SS_COVER_H, 32,
                                             SDL_PIXELFORMAT_ARGB8888);
     if (!scaled) { SDL_FreeSurface(conv); return NULL; }
-    /* v1.01 Wii theme: letterbox onto a light matte so odd-aspect
-     * covers sit cleanly inside the white channel tile. */
-    SDL_FillRect(scaled, NULL, SDL_MapRGBA(scaled->format, 230, 235, 240, 255));
+    /* v1.02 PS2 theme: icons float frameless over the void, so the
+     * letterbox matte is fully transparent - the baked background
+     * shows through instead of a visible box. The blit that follows
+     * uses BLENDMODE_NONE, so the cover's own pixels stay opaque. */
+    SDL_FillRect(scaled, NULL, SDL_MapRGBA(scaled->format, 0, 0, 0, 0));
     /* Letterbox: fit inside the tile, keep aspect. */
     {
         SDL_Rect dst;
@@ -50,6 +52,9 @@ static SDL_Surface *surface_from_rgba(unsigned char *rgba, int w, int h) {
         SDL_BlitScaled(conv, NULL, scaled, &dst);
     }
     SDL_FreeSurface(conv);
+    /* The cached surface must alpha-blend when the UI blits it, or
+     * the transparent matte above would smear black over the void. */
+    SDL_SetSurfaceBlendMode(scaled, SDL_BLENDMODE_BLEND);
     return scaled;
 }
 
