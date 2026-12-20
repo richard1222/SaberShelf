@@ -1,0 +1,16 @@
+# SaberShelf
+
+> Visual front door for the PS3 game library: scans installed games, ISOs and ROMs into a browsable cover grid and launches them. Note: dated src-v100/v101/v102 backup folders and ps2_contact.png at root are flagged for owner review, not deleted. Agent entry point: read README.md for full content and credits, AGENTS.md for working rules, and this file for the map. Hardware-test status is only what README/docs explicitly state; never claim untested builds work.
+
+## Start here
+
+- [README.md](README.md): full project description, instructions, status and credits
+- [AGENTS.md](AGENTS.md): rules for scanning/coding agents working in this repo
+- [Makefile](Makefile): repository path
+- [src](src): repository path
+- [tests](tests): repository path
+- [tools](tools): repository path
+
+## Optional
+
+- [GitHub repository](https://github.com/richard1222/SaberShelf): source, issues and releases
