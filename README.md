@@ -27,3 +27,8 @@ PSL1GHT + SDL2. `make pkg` builds the PKG; `make host-test` runs the host tests.
 ## Credits
 
 by Richard (Saber)
+
+## Community
+
+- Discord server: https://discord.gg/kxjXMva2NG
+- Discord: unosdoppleganger
